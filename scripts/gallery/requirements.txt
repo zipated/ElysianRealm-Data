@@ -1,0 +1,6 @@
+# CI 依赖（无 GUI 版 OpenCV）：全部锁定到已验证过的具体版本，避免脚本行为随上游升级漂移。
+# 本地验证环境：Python 3.11.9 / numpy 2.4.6 / OpenCV 5.0.0.93（GUI 版）/ scikit-image 0.26.0
+# 升级方式：本地 pip install -U <包名> → 跑一次 scripts/gallery 的冒烟测试 → 同步改这里的版本号
+numpy==2.4.6
+opencv-python-headless==5.0.0.93
+scikit-image==0.26.0

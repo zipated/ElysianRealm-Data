@@ -1,0 +1,211 @@
+name: Update Gallery
+
+run-name: 更新图库 ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      article_url:
+        description: "公众号文章链接"
+        required: true
+        type: string
+      version:
+        description: "版本号(如 9.1v1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-gallery-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  update-gallery:
+    name: Update Gallery From Article
+    if: github.repository == 'zipated/ElysianRealm-Data'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ARTICLE_URL: ${{ inputs.article_url }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+v[0-9]+$ ]]; then
+            echo "::error::版本号格式不正确：${VERSION}（应形如 9.1v1）"
+            exit 1
+          fi
+          if [[ "${ARTICLE_URL}" != https://mp.weixin.qq.com/* ]] || [[ "${ARTICLE_URL}" == *[[:space:]]* ]]; then
+            echo "::error::文章链接必须是以 https://mp.weixin.qq.com/ 开头的公众号文章链接"
+            exit 1
+          fi
+
+      - name: Checkout scripts branch
+        uses: actions/checkout@v4
+        with:
+          path: scripts-repo
+          fetch-depth: 1
+
+      - name: Verify scripts are present
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts-repo/scripts/gallery/run_gallery_update.py ]; then
+            echo "::error::分支错误？"
+            exit 1
+          fi
+
+      - name: Checkout master (data, meta, build script)
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          path: data-repo
+          fetch-depth: 0
+
+      - name: Create version branch from master
+        working-directory: data-repo
+        run: |
+          set -euo pipefail
+          git fetch origin master
+          if git ls-remote --exit-code --heads origin "${VERSION}" > /dev/null 2>&1; then
+            echo "::error::已存在分支 ${VERSION}"
+            exit 1
+          fi
+          git switch -c "${VERSION}" origin/master
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: scripts-repo/scripts/gallery/requirements.txt
+
+      - name: Install Python dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -r scripts-repo/scripts/gallery/requirements.txt
+
+      - name: Crawl article and classify images
+        run: |
+          set -euo pipefail
+          python scripts-repo/scripts/gallery/run_gallery_update.py \
+            --article-url "${ARTICLE_URL}" \
+            --version "${VERSION}" \
+            --data-dir data-repo/data \
+            --meta-dir data-repo/meta \
+            --work-dir "${RUNNER_TEMP}/gallery-work" \
+            --report "${RUNNER_TEMP}/gallery-work/report.json" \
+            --min-width 800 \
+            --min-bytes 102400
+
+      - name: Validate data and meta consistency
+        working-directory: data-repo
+        run: |
+          set -euo pipefail
+          # 校验 data/ 与 meta/ 是否一一对应
+          node scripts/build-index.js
+          git checkout -- dist/elysian-realm-index.json
+
+      - name: Write job summary
+        if: always()
+        env:
+          REPORT_PATH: ${{ runner.temp }}/gallery-work/report.json
+        run: |
+          if [ ! -f "${REPORT_PATH}" ]; then
+            echo "未生成报告，请查看上方日志。" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python - "${REPORT_PATH}" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              report = json.load(handle)
+
+          print(f"## 图库更新 `{report.get('version') or ''}`")
+          print()
+          print(f"- 文章：{report.get('article_url', '')}")
+          print(f"- 下载图片：{report.get('downloaded', 0)} 张")
+          print(f"- 识别角色：{report.get('recognized_total', 0)} 个")
+          print(f"- 写回图片：{report.get('updated_total', 0)} 张")
+          print(f"- 未识别：{len(report.get('unrecognized', []))} 张，其中已存入 data/ {report.get('unrecognized_saved_total', 0)} 张")
+          skipped = [
+              ("过小", report.get("skipped_tiny", [])),
+              ("过窄", report.get("skipped_small", [])),
+              ("横版/方形", report.get("skipped_landscape", [])),
+              ("无法解码", report.get("skipped_undecodable", [])),
+          ]
+          print("- 过滤跳过：" + "，".join(f"{label} {len(items)} 张" for label, items in skipped))
+          if report.get("unrecognized_saved_total", 0):
+              print()
+              print("> data/ 中新增了 `未识别_*` 图片，需人工修改。")
+          PY
+
+      - name: Upload classification results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gallery-${{ inputs.version }}
+          path: |
+            ${{ runner.temp }}/gallery-work/results
+            ${{ runner.temp }}/gallery-work/report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Detect changes under data
+        id: changes
+        working-directory: data-repo
+        run: |
+          set -euo pipefail
+          if [ -n "$(git status --porcelain -- data)" ]; then
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::data/ 没有变化，跳过更新 "
+          fi
+
+      - name: Commit gallery updates
+        if: steps.changes.outputs.has_changes == 'true'
+        working-directory: data-repo
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- data
+          git commit \
+            -m "${VERSION}"
+
+      - name: Push version branch
+        if: steps.changes.outputs.has_changes == 'true'
+        working-directory: data-repo
+        run: |
+          set -euo pipefail
+          git push origin "HEAD:refs/heads/${VERSION}"
+
+      - name: Open pull request to master
+        if: steps.changes.outputs.has_changes == 'true'
+        id: create_pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          body_file="${RUNNER_TEMP}/pr-body.md"
+          python scripts-repo/scripts/gallery/render_pr_body.py \
+            --report "${RUNNER_TEMP}/gallery-work/report.json" \
+            --article-url "${ARTICLE_URL}" \
+            --version "${VERSION}" \
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > "${body_file}"
+
+          pr_url=$(gh pr create \
+            --repo "${GITHUB_REPOSITORY}" \
+            --base master \
+            --head "${VERSION}" \
+            --title "chore(gallery): 更新图库 ${VERSION}" \
+            --body-file "${body_file}")
+
+          echo "pr_url=${pr_url}" >> "$GITHUB_OUTPUT"
+          echo "已创建PR：${pr_url}" >> "$GITHUB_STEP_SUMMARY"
