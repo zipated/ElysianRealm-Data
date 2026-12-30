@@ -189,27 +189,27 @@ jobs:
           set -euo pipefail
           git push origin "HEAD:refs/heads/${VERSION}"
 
-      - name: Open pull request to main
-        if: steps.changes.outputs.has_changes == 'true'
-        id: create_pr
-        env:
-          GH_PAT: ${{ secrets.GH_PAT }}
-          GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          body_file="${RUNNER_TEMP}/pr-body.md"
-          python scripts-repo/scripts/gallery/render_pr_body.py \
-            --report "${RUNNER_TEMP}/gallery-work/report.json" \
-            --article-url "${ARTICLE_URL}" \
-            --version "${VERSION}" \
-            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > "${body_file}"
+      # - name: Open pull request to main
+      #   if: steps.changes.outputs.has_changes == 'true'
+      #   id: create_pr
+      #   env:
+      #     GH_PAT: ${{ secrets.GH_PAT }}
+      #     GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+      #   run: |
+      #     set -euo pipefail
+      #     body_file="${RUNNER_TEMP}/pr-body.md"
+      #     python scripts-repo/scripts/gallery/render_pr_body.py \
+      #       --report "${RUNNER_TEMP}/gallery-work/report.json" \
+      #       --article-url "${ARTICLE_URL}" \
+      #       --version "${VERSION}" \
+      #       --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" > "${body_file}"
 
-          pr_url=$(gh pr create \
-            --repo "${GITHUB_REPOSITORY}" \
-            --base main \
-            --head "${VERSION}" \
-            --title "chore(gallery): 更新图库 ${VERSION}" \
-            --body-file "${body_file}")
+      #     pr_url=$(gh pr create \
+      #       --repo "${GITHUB_REPOSITORY}" \
+      #       --base main \
+      #       --head "${VERSION}" \
+      #       --title "chore(gallery): 更新图库 ${VERSION}" \
+      #       --body-file "${body_file}")
 
-          echo "pr_url=${pr_url}" >> "$GITHUB_OUTPUT"
-          echo "已创建PR：${pr_url}" >> "$GITHUB_STEP_SUMMARY"
+      #     echo "pr_url=${pr_url}" >> "$GITHUB_OUTPUT"
+      #     echo "已创建PR：${pr_url}" >> "$GITHUB_STEP_SUMMARY"
